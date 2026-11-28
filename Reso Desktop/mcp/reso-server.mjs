@@ -170,6 +170,59 @@ async function openPanel(r) {
   await sleep(1800)
 }
 
+/* ------------------------------------------------------------------ */
+/* TikTok lewat cloud (mengatasi pembatasan IP lokal)                   */
+/* ------------------------------------------------------------------ */
+
+const APIFY_ACTORS = {
+  clockworks: 'clockworks/tiktok-comments-scraper',
+  apidojo: 'apidojo/tiktok-comments-scraper',
+}
+
+function apifyHeaders(token) {
+  return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+}
+
+async function apifyJson(path, token, init) {
+  const res = await fetch(`https://api.apify.com/v2${path}`, {
+    ...init,
+    headers: { ...apifyHeaders(token), ...(init?.headers ?? {}) },
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(body?.error?.message || `Apify HTTP-${res.status}`)
+  }
+  return body
+}
+
+function tiktokCloudNames(items, includeReplies) {
+  const out = []
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || typeof item !== 'object') continue
+    if (item.errorCode) continue
+    const user = item.user && typeof item.user === 'object' ? item.user : {}
+    const name =
+      item.uniqueId ??
+      user.username ??
+      user.uniqueId ??
+      user.unique_id ??
+      user.nickname ??
+      item.nickname
+    if (typeof name === 'string' && name.trim()) out.push(name.trim())
+    if (includeReplies) {
+      const replies = item.replies ?? item.reply_comment ?? []
+      if (Array.isArray(replies)) {
+        for (const reply of replies) {
+          const u = reply?.user ?? {}
+          const n = reply?.uniqueId ?? u.username ?? u.uniqueId ?? u.nickname
+          if (typeof n === 'string' && n.trim()) out.push(n.trim())
+        }
+      }
+    }
+  }
+  return [...new Set(out)]
+}
+
 const tools = [
   {
     name: 'reso_status',
@@ -313,6 +366,97 @@ const tools = [
         await r.ev(`window.reso.settings.set(${JSON.stringify(patch)})`)
       }
       return { settings: await r.ev(`window.reso.settings.get()`) }
+    },
+  },
+  {
+    name: 'reso_tiktok_cloud',
+    description:
+      'Ambil komentar TikTok lewat Apify (IP cloud, mengatasi pembatasan IP lokal) dan masukkan ke rekap harian. Membutuhkan APIFY_API_TOKEN.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'URL video TikTok' },
+        provider: { type: 'string', enum: ['clockworks', 'apidojo'], default: 'clockworks' },
+        maxComments: { type: 'number', default: 200 },
+        includeReplies: { type: 'boolean', default: false },
+        token: { type: 'string', description: 'Opsional; default dari env APIFY_API_TOKEN' },
+      },
+      required: ['url'],
+    },
+    run: async ({ url, provider = 'clockworks', maxComments = 200, includeReplies = false, token }) => {
+      const apiToken = token || process.env.APIFY_API_TOKEN
+      if (!apiToken) {
+        throw new Error('APIFY_API_TOKEN belum diisi — set environment atau kirim argumen token')
+      }
+      const parsed = new URL(url)
+      if (parsed.protocol !== 'https:' || !/tiktok\.com$/.test(parsed.hostname) || !/video\/\d+/.test(parsed.pathname)) {
+        throw new Error('URL harus video TikTok: https://www.tiktok.com/@user/video/<id>')
+      }
+      const actor = APIFY_ACTORS[provider] ?? APIFY_ACTORS.clockworks
+      const input =
+        provider === 'apidojo'
+          ? { postURLs: [url], maxItems: maxComments, includeReplies }
+          : {
+              postURLs: [url],
+              commentsPerPost: maxComments,
+              maxRepliesPerComment: includeReplies ? 2 : 0,
+            }
+      // Pemberitahuan biaya bukan di sini — agent wajib menyampaikan harga &
+      // menunggu persetujuan sebelum memanggil tool ini untuk pertama kalinya.
+      const started = await apifyJson(`/acts/${actor}/runs`, apiToken, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      })
+      const runId = started?.data?.id
+      if (!runId) throw new Error('Apify tidak mengembalikan runId')
+      let status = started?.data?.status
+      for (let i = 0; i < 120 && !['SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT'].includes(status); i++) {
+        await sleep(2000)
+        const poll = await apifyJson(`/actor-runs/${runId}`, apiToken)
+        status = poll?.data?.status
+      }
+      if (status !== 'SUCCEEDED') throw new Error(`Apify run ${status}`)
+      const datasetId = started?.data?.defaultDatasetId
+      if (!datasetId) throw new Error('Apify tidak mengembalikan datasetId')
+      const items = await apifyJson(
+        `/datasets/${datasetId}/items?limit=${Math.min(maxComments + 100, 5000)}`,
+        apiToken
+      )
+      const names = tiktokCloudNames(items, includeReplies)
+      if (!names.length) return { provider, runId, status, count: 0, message: 'Tidak ada nama dari Apify' }
+
+      // Gabungkan ke rekap harian WIB tanpa menimpa nama yang sudah ada.
+      const r = await getRenderer()
+      const iso = await r.ev(`new Date(Date.now()+7*3600*1000).toISOString().slice(0,10)`)
+      const daily = await r.ev(`window.reso.data.getDaily(${JSON.stringify(iso)})`)
+      const raw = String(daily?.tiktokRawText ?? '')
+      const seen = new Set(raw.split('\n').map((s) => s.trim().toLowerCase()).filter(Boolean))
+      const fresh = names.filter((n) => !seen.has(n.toLowerCase()))
+      const newRaw = [raw, ...fresh].filter(Boolean).join('\n')
+      const unmatched = Array.isArray(daily?.unmatchedNames) ? [...daily.unmatchedNames] : []
+      const seenUnmatched = new Set(unmatched.map((u) => `${u.platform}:${u.name}`.toLowerCase()))
+      for (const name of fresh) {
+        const key = `tiktok:${name}`.toLowerCase()
+        if (!seenUnmatched.has(key)) {
+          unmatched.push({ name, platform: 'tiktok' })
+          seenUnmatched.add(key)
+        }
+      }
+      await r.ev(
+        `window.reso.data.upsertDaily(${JSON.stringify(iso)},${JSON.stringify({
+          tiktokRawText: newRaw,
+          unmatchedNames: unmatched,
+        })})`
+      )
+      return {
+        provider,
+        runId,
+        status,
+        count: fresh.length,
+        totalNames: names.length,
+        date: iso,
+        names: fresh.slice(0, 30),
+      }
     },
   },
   {

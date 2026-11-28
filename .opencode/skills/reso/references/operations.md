@@ -59,3 +59,21 @@ Setiap skrip/daemon yang diluncurkan untuk uji:
 | Tool mengembalikan `isError` | Bridge berubah | Cek `electron/preload.ts`, sesuaikan nama method |
 | Tool timeout setelah app di-restart | Koneksi renderer lama | Server MCP sekarang auto-reattach; bila tetap gagal, toggle `disabled` di `opencode.json` lalu aktifkan lagi |
 | Klik platform tidak bereaksi | Panel belum terbuka | Panggil `reso_open` dulu sebelum `reso_navigate` |
+
+## TikTok saat IP lokal dibatasi
+Jalur browser (MCP `reso_scrape`) gagal bila video punya komentar tetapi tidak ada
+respons `/api/comment/list` sama sekali. Itu gate server TikTok, bukan bug aplikasi.
+
+Jalur cloud:
+```js
+const r = await tools.reso.reso_tiktok_cloud({
+  url: 'https://www.tiktok.com/@user/video/<id>',
+  provider: 'clockworks',   // atau 'apidojo'
+  maxComments: 200,
+  includeReplies: false,
+})
+```
+- Token diambil dari `APIFY_API_TOKEN` (atau argumen `token`).
+- Hasil otomatis digabung ke `tiktokRawText` + `unmatchedNames` rekap WIB.
+- **Wajib:** beri tahu user biaya sebelum run pertama dan minta persetujuan.
+- Paket Free: $5/bulan ≈ 1.000 komentar. `clockworks` ≈ $0.50/1k, `apidojo` ≈ $0.28/1k.
