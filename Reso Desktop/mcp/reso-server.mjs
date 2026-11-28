@@ -8,7 +8,6 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const APP_DIR = resolve(process.env.RESO_APP_DIR ?? join(process.cwd(), 'Reso Desktop'))
@@ -16,7 +15,8 @@ const EXE = process.env.RESO_EXE ?? join(APP_DIR, 'release', 'win-unpacked', 'Re
 const ENTRY = join(APP_DIR, 'out', 'main', 'index.js')
 const ELECTRON = join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe')
 const PORT = Number(process.env.RESO_CDP_PORT ?? 9223)
-const USER_DATA = process.env.RESO_USER_DATA ?? join(tmpdir(), 'reso-mcp-profile')
+/** Kosong = pakai userData bawaan ReSo, supaya MCP memakai DB rekap yang sama. */
+const USER_DATA = process.env.RESO_USER_DATA ?? ''
 const BASE = `http://127.0.0.1:${PORT}`
 const PLATFORMS = ['facebook', 'instagram', 'tiktok']
 
@@ -95,9 +95,10 @@ function attach(target) {
 async function ensureApp() {
   if (await cdpAlive()) return 'already-running'
   const exe = existsSync(EXE) ? EXE : ELECTRON
+  const profile = USER_DATA ? [`--user-data-dir=${USER_DATA}`] : []
   const args = existsSync(EXE)
-    ? [`--remote-debugging-port=${PORT}`, `--user-data-dir=${USER_DATA}`]
-    : [`"${ENTRY}"`, `--remote-debugging-port=${PORT}`, `--user-data-dir=${USER_DATA}`]
+    ? [`--remote-debugging-port=${PORT}`, ...profile]
+    : [`"${ENTRY}"`, `--remote-debugging-port=${PORT}`, ...profile]
   child = spawn(exe, args, { cwd: APP_DIR, detached: true, stdio: 'ignore' })
   child.unref()
   for (let i = 0; i < 40; i++) {
@@ -193,6 +194,33 @@ async function apifyJson(path, token, init) {
     throw new Error(body?.error?.message || `Apify HTTP-${res.status}`)
   }
   return body
+}
+
+/** Gabungkan nama ke rekap harian WIB tanpa menimpa yang sudah ada. */
+async function mergeNamesIntoDaily(r, platform, names) {
+  const iso = await r.ev(`new Date(Date.now()+7*3600*1000).toISOString().slice(0,10)`)
+  const daily = await r.ev(`window.reso.data.getDaily(${JSON.stringify(iso)})`)
+  const field = `${platform}RawText`
+  const raw = String(daily?.[field] ?? '')
+  const seen = new Set(raw.split('\n').map((s) => s.trim().toLowerCase()).filter(Boolean))
+  const fresh = names.filter((name) => !seen.has(name.toLowerCase()))
+  const newRaw = [raw, ...fresh].filter(Boolean).join('\n')
+  const unmatched = Array.isArray(daily?.unmatchedNames) ? [...daily.unmatchedNames] : []
+  const seenUnmatched = new Set(unmatched.map((u) => `${u.platform}:${u.name}`.toLowerCase()))
+  for (const name of fresh) {
+    const key = `${platform}:${name}`.toLowerCase()
+    if (!seenUnmatched.has(key)) {
+      unmatched.push({ name, platform })
+      seenUnmatched.add(key)
+    }
+  }
+  await r.ev(
+    `window.reso.data.upsertDaily(${JSON.stringify(iso)},${JSON.stringify({
+      [field]: newRaw,
+      unmatchedNames: unmatched,
+    })})`
+  )
+  return { iso, fresh }
 }
 
 function tiktokCloudNames(items, includeReplies) {
@@ -366,6 +394,84 @@ const tools = [
         await r.ev(`window.reso.settings.set(${JSON.stringify(patch)})`)
       }
       return { settings: await r.ev(`window.reso.settings.get()`) }
+    },
+  },
+  {
+    name: 'reso_tiktok_free',
+    description:
+      'Ambil komentar TikTok GRATIS lewat reader proxy r.jina.ai (IP cloud, tanpa token), paginasi sampai has_more=0, lalu masukkan ke rekap harian.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'URL video TikTok' },
+        includeReplies: { type: 'boolean', default: true },
+        maxPages: { type: 'number', default: 12 },
+        delayMs: { type: 'number', default: 1200 },
+      },
+      required: ['url'],
+    },
+    run: async ({ url, includeReplies = true, maxPages = 12, delayMs = 1200 }) => {
+      const match = String(url).match(/video\/(\d+)/)
+      if (!match) throw new Error('URL harus video TikTok: .../video/<id>')
+      const awemeId = match[1]
+      const names = []
+      const seen = new Set()
+      const add = (name) => {
+        if (typeof name !== 'string' || !name.trim()) return
+        const key = name.trim().toLowerCase()
+        if (seen.has(key)) return
+        seen.add(key)
+        names.push(name.trim())
+      }
+      let cursor = 0
+      let pages = 0
+      let total = 0
+      let hasMore = true
+      while (hasMore && pages < Math.min(maxPages, 50)) {
+        const target = `https://www.tiktok.com/api/comment/list/?aweme_id=${awemeId}&cursor=${cursor}&count=20&aid=1988`
+        let text = ''
+        let ok = false
+        for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+          try {
+            const res = await fetch('https://r.jina.ai/' + target)
+            text = await res.text()
+            if (!res.ok) throw new Error(`HTTP-${res.status}`)
+            ok = true
+          } catch {
+            await sleep(1500 * (attempt + 1))
+          }
+        }
+        if (!ok) break
+        // r.jina.ai membungkus JSON dalam "Title/URL Source/Markdown Content".
+        const start = text.indexOf('{')
+        const end = text.lastIndexOf('}')
+        let json = null
+        if (start >= 0 && end > start) {
+          try { json = JSON.parse(text.slice(start, end + 1)) } catch { json = null }
+        }
+        if (!json || !Array.isArray(json.comments)) break
+        total = Number(json.total) || total
+        for (const c of json.comments) {
+          if (c?.user?.unique_id) add(c.user.unique_id)
+          else if (typeof c?.user?.nickname === 'string') add(c.user.nickname)
+          if (includeReplies && Array.isArray(c?.reply_comment)) {
+            for (const reply of c.reply_comment) {
+              if (reply?.user?.unique_id) add(reply.user.unique_id)
+              else if (typeof reply?.user?.nickname === 'string') add(reply.user.nickname)
+            }
+          }
+        }
+        hasMore = Boolean(json.has_more) && json.comments.length > 0
+        cursor = Number(json.cursor) || cursor + 20
+        pages++
+        if (hasMore) await sleep(delayMs)
+      }
+      if (!names.length) {
+        return { awemeId, pages, total, count: 0, message: 'Tidak ada komentar yang berhasil diambil' }
+      }
+      const r = await getRenderer()
+      const { iso, fresh } = await mergeNamesIntoDaily(r, 'tiktok', names)
+      return { awemeId, pages, total, count: fresh.length, names: fresh.slice(0, 30), date: iso }
     },
   },
   {

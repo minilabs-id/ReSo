@@ -27,6 +27,7 @@ Gunakan skill ini saat user meminta scraping, rekap harian, pegawai, pengaturan,
 | `reso_rekap` | Ambil rekap harian (WIB) |
 | `reso_employees` | Master pegawai |
 | `reso_settings` | Baca/ubah preferensi |
+| `reso_tiktok_free` | **Gratis, tanpa token:** komentar TikTok lewat reader proxy (IP cloud) |
 | `reso_tiktok_cloud` | Ambil komentar TikTok lewat Apify (IP cloud) saat IP lokal dibatasi |
 | `reso_error_log` | Log error lokal |
 
@@ -47,12 +48,13 @@ Ulangi untuk `facebook` dan `tiktok`. Cek hasil dengan `reso_status` / `reso_rek
 - **Instagram:** jalur utama REST internal + fallback GraphQL; `comment_count` cidade bisa 0 tapi tetap ada komentar — engine sudah menangani.
 - **Facebook:** komentar dibaca dari `aria-label` `Komentar oleh …`; fallback HTML main-process bila DOM kosong.
 - **TikTok:** komentar harus termuat di panel browser. Bila `count: 0` padahal panel terbuka, kemungkinan sesi/anti-bot — coba logout/login ulang di browser internal.
-- **TikTok cloud:** bila IP lokal dibatasi, pakai `reso_tiktok_cloud`. Butuh `APIFY_API_TOKEN`. **Sebelum run berbayar pertama, sampaikan harga ke user dan tunggu persetujuan.** Paket Free Apify memberi $5/bulan (~1.000 komentar). Actor: `clockworks` (~$0.50/1k) atau `apidojo` (~$0.28/1k).
+- **TikTok gratis:** bila IP lokal dibatasi, **coba dulu `reso_tiktok_free`** — tanpa token & tanpa biaya. Memakai `r.jina.ai` sebagai reader proxy dari IP cloud; terbukti bisa paginasi `has_more` sampai habis.
+- **TikTok cloud:** cadangan bila jalur gratis kena rate limit. Butuh `APIFY_API_TOKEN`. **Sebelum run berbayar pertama, sampaikan harga ke user dan tunggu persetujuan.** Paket Free Apify memberi $5/bulan (~1.000 komentar). Actor: `clockworks` (~$0.50/1k) atau `apidojo` (~$0.28/1k).
 
 ## Environment (opsional)
 - `RESO_APP_DIR` — direktori proyek desktop (default `Reso Desktop`)
 - `RESO_EXE` — path exe aplikasi
 - `RESO_CDP_PORT` — port CDP (default 9223)
-- `RESO_USER_DATA` — profil Electron untuk instance yang diluncurkan MCP
+- `RESO_USER_DATA` — opsional; kosong = MCP memakai profil/DB ReSo bawaan (disarankan)
 
 Lihat `references/operations.md` untuk contoh alur lengkap dan troubleshooting.

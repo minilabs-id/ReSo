@@ -64,7 +64,21 @@ Setiap skrip/daemon yang diluncurkan untuk uji:
 Jalur browser (MCP `reso_scrape`) gagal bila video punya komentar tetapi tidak ada
 respons `/api/comment/list` sama sekali. Itu gate server TikTok, bukan bug aplikasi.
 
-Jalur cloud:
+Jalur **gratis** (coba ini dulu, tanpa token/biaya):
+```js
+const free = await tools.reso.reso_tiktok_free({
+  url: 'https://www.tiktok.com/@user/video/<id>',
+  includeReplies: true,   // balasan ikut dihitung
+  maxPages: 12,           // cada halaman = 20 komentar
+  delayMs: 1200,          // jeda antar halaman (jaga rate limit proxy)
+})
+```
+- Memanggil `https://www.tiktok.com/api/comment/list/?aweme_id=...&cursor=...&count=20&aid=1988`
+  lewat `r.jina.ai`, lalu parse `comments[].user.unique_id` + `reply_comment`.
+- Berhenti bila `has_more = 0`. Terbukti: video 42 komentar → 2 halaman, semua nama dapat.
+- Nama otomatis masuk rekap WIB.
+
+Jalur **cloud berbayar** (cadangan):
 ```js
 const r = await tools.reso.reso_tiktok_cloud({
   url: 'https://www.tiktok.com/@user/video/<id>',
