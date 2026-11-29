@@ -139,35 +139,51 @@ function assertPlatform(p) {
   return p
 }
 
-function trustedClick(source, label) {
-  return source.send('Runtime.evaluate', {
+/** Klik navigasi React dari DOM — lebih andal daripada CDP Input pada WebContentsView. */
+function domClick(r, source, label) {
+  return r.ev(`(() => {
+    const b=[...document.querySelectorAll(${JSON.stringify(source)})].find(x => (x.textContent||'').includes(${JSON.stringify(label)}));
+    if(!b) return false;
+    b.click();
+    return true;
+  })()`)
+}
+
+function trustedClick(r, source, label) {
+  return r.send('Runtime.evaluate', {
     expression: `(() => {
-      const b=[...document.querySelectorAll(${JSON.stringify(source)})].find(x => x.textContent.includes(${JSON.stringify(label)}));
+      const b=[...document.querySelectorAll(${JSON.stringify(source)})].find(x => (x.textContent||'').includes(${JSON.stringify(label)}));
       if(!b) return false;
       b.scrollIntoView({block:'center'});
-      const r=b.getBoundingClientRect();
-      window.__resoClickPoint={x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};
+      const rect=b.getBoundingClientRect();
+      window.__resoClickPoint={x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)};
       return true;
     })()`,
     returnByValue: true,
-  }).then(async (r) => {
-    if (!r?.result?.value) return false
-    const point = await source.send('Runtime.evaluate', {
+  }).then(async (result) => {
+    if (!result?.result?.value) return false
+    const point = await r.send('Runtime.evaluate', {
       expression: 'window.__resoClickPoint',
       returnByValue: true,
     })
     const { x, y } = point.result.value
-    await source.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
-    await source.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
-    await source.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 })
+    await r.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    await r.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+    await r.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 })
     return true
   })
 }
 
 async function openPanel(r) {
-  await trustedClick(r, 'nav[aria-label="Menu utama"] button', 'Rekap Harian')
+  // Klik DOM dulu: React menangani event .click() dengan benar. CDP Input
+  // memakai koordinat window dan sering meleset saat jendela tidak fokus.
+  if (!(await domClick(r, 'nav[aria-label="Menu utama"] button', 'Rekap Harian'))) {
+    await trustedClick(r, 'nav[aria-label="Menu utama"] button', 'Rekap Harian')
+  }
   await sleep(500)
-  await trustedClick(r, 'nav[aria-label="Sub-menu"] button', 'Ambil Nama')
+  if (!(await domClick(r, 'nav[aria-label="Sub-menu"] button', 'Ambil Nama'))) {
+    await trustedClick(r, 'nav[aria-label="Sub-menu"] button', 'Ambil Nama')
+  }
   await sleep(1800)
 }
 
@@ -277,7 +293,8 @@ const tools = [
       const r = await getRenderer()
       await openPanel(r)
       const label = platform === 'facebook' ? 'Facebook' : platform === 'instagram' ? 'Instagram' : 'TikTok'
-      const clicked = await trustedClick(r, '[aria-label="Pilih platform"] button', label)
+      let clicked = await domClick(r, '[aria-label="Pilih platform"] button', label)
+      if (!clicked) clicked = await trustedClick(r, '[aria-label="Pilih platform"] button', label)
       await sleep(2500)
       return { platform, clicked }
     },

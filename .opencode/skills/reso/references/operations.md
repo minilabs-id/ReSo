@@ -58,6 +58,7 @@ Setiap skrip/daemon yang diluncurkan untuk uji:
 | `ReSo gagal berjalan dengan CDP` | Single-instance lock menolak instance ke-2 | Tutup instance lama dulu |
 | Tool mengembalikan `isError` | Bridge berubah | Cek `electron/preload.ts`, sesuaikan nama method |
 | Tool timeout setelah app di-restart | Koneksi renderer lama | Server MCP sekarang auto-reattach; bila tetap gagal, toggle `disabled` di `opencode.json` lalu aktifkan lagi |
+| `reso_open` mengembalikan `clicked: false` | Klik navigasi gagal | Sudah diperbaiki: klik DOM React dipakai dulu, CDP Input jadi fallback. Perbarui ke v1.10.1+ |
 | Klik platform tidak bereaksi | Panel belum terbuka | Panggil `reso_open` dulu sebelum `reso_navigate` |
 
 ## TikTok saat IP lokal dibatasi

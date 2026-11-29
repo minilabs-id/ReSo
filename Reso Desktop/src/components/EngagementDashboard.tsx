@@ -525,7 +525,7 @@ export default function EngagementDashboard() {
               <button
                 type="button"
                 onClick={() => void checkForUpdates()}
-                className="text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:underline underline-offset-2"
+                className="inline-flex min-h-8 items-center px-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:underline underline-offset-2"
               >
                 Cek update
               </button>

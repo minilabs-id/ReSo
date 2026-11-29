@@ -178,10 +178,12 @@ function wireHostEvents(platform: Platform, view: WebContentsView): void {
 
   // Pasang ulang tombol setiap halaman selesai dimuat / berpindah di dalam SPA.
   const onSettled = (): void => {
+    // Selalu matikan overlay loading — termasuk setelah lazy-unload ke
+    // about:blank. Kalau tidak, spinner tetap berputar selamanya di UI.
+    notifyRenderer(IPC.scrapeBrowserLoading, { platform, loading: false })
     if (!isHttpUrl(wc.getURL())) return
     persistSessionCookies(platform)
     broadcastNav(platform, wc)
-    notifyRenderer(IPC.scrapeBrowserLoading, { platform, loading: false })
   }
   wc.on('dom-ready', () => {
     void wc.executeJavaScript(FREEZE_MEDIA_JS).catch(() => {})

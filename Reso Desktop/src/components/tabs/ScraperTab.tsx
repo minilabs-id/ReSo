@@ -110,6 +110,7 @@ export default function ScraperPanel({ onOpenCalendar }: ScraperPanelProps) {
   const [browserUrl, setBrowserUrl] = useState<string>(DEFAULT_URL.tiktok);
   const [browserError, setBrowserError] = useState('');
   const [browserLoading, setBrowserLoading] = useState(false);
+  const loadingTimers: ReturnType<typeof setTimeout>[] = [];
   const [capture, setCapture] = useState<{ installed: boolean; error?: string } | null>(null);
   const [navState, setNavState] = useState({ canBack: false, canForward: false });
 
@@ -212,7 +213,16 @@ export default function ScraperPanel({ onOpenCalendar }: ScraperPanelProps) {
       void getBrowserNavState(platform).then(setNavState);
     });
     const offLoading = onBrowserLoading(({ platform: p, loading }) => {
-      if (p === platform) setBrowserLoading(loading);
+      if (p !== platform) return;
+      setBrowserLoading(loading);
+      // Jaga-jaga: bila event "selesai" hilang (page di-unload saat scrape),
+      // spinner tidak boleh menggantung selamanya.
+      if (loading) {
+        const t = setTimeout(() => setBrowserLoading(false), 8000);
+        loadingTimers.push(t);
+      } else {
+        loadingTimers.splice(0).forEach(clearTimeout);
+      }
     });
 
     const sync = () => {
@@ -250,6 +260,7 @@ export default function ScraperPanel({ onOpenCalendar }: ScraperPanelProps) {
       window.removeEventListener('resize', sync);
       offNav();
       offLoading();
+      loadingTimers.splice(0).forEach(clearTimeout);
       void closeScrapeBrowser();
     };
   }, [platform]);
